@@ -32,7 +32,7 @@
     },
     {
       "path": "src/VERSION",
-      "sha256": "050b1be586f238ff4c9b66a45397a4df7bd9de6a8809205f4f7dba0234d93790",
+      "sha256": "67d62752f371c91ee8f1f00359136e7bec7ba2f05445c646c60ab9188c6e6903",
       "size": 6
     },
     {
@@ -532,8 +532,8 @@
     },
     {
       "path": "src/ombrebrain/you/service.py",
-      "sha256": "b084c473965dd5bb106142158de2198220f70df9ebc0454d097322dd9663d66f",
-      "size": 31580
+      "sha256": "c4067392579ecbc6c2f526ad80d3eb18e1aaf1f552010fa9bbe2c0b6fc380b02",
+      "size": 34842
     },
     {
       "path": "src/ombrebrain/you/store.py",
@@ -892,5 +892,5 @@
     }
   ],
   "rollout_strategy": "single-node",
-  "version": "3.6.14"
+  "version": "3.6.15"
 }

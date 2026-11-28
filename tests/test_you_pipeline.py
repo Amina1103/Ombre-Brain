@@ -140,6 +140,28 @@ async def test_one_write_only_creates_a_candidate(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_pending_you_can_be_picked_up_in_another_window(tmp_path, monkeypatch):
+    service, _ = _enabled(tmp_path)
+    _stamp(monkeypatch, 17)
+    claim, _ = await _write(service)
+
+    # 新窗口（新 service 实例）只靠持久化记录接力。
+    reopened, _ = _enabled(tmp_path)
+    read = await reopened.recall()
+    assert claim.content in read and "还没算数" in read
+    assert "还差 2 个不同的日子" in read
+    assert "preferred_address=lin" in read
+    assert "memory-1" in read and "memory-2" in read and claim.id in read
+    assert await reopened.recall(query="Lin") == ""
+    assert await reopened.recall(aspect="preferred_address") == ""
+    assert await reopened.recall(with_pending=False) == ""
+
+    _stamp(monkeypatch, 18)
+    assert await reopened.recall() == read
+    assert reopened.store.get_claim(reopened.status().scope, claim.id).review_date_count == 1
+
+
+@pytest.mark.asyncio
 async def test_repeating_on_the_same_day_does_not_advance(tmp_path, monkeypatch):
     service, _ = _enabled(tmp_path)
     _stamp(monkeypatch, 17)
