@@ -5,6 +5,7 @@ import threading
 
 import pytest
 
+from dehydrator import Dehydrator
 from utils import count_tokens_approx
 from web import hooks
 
@@ -88,7 +89,7 @@ class _EchoDehydrator:
     def __init__(self):
         self.calls = 0
 
-    async def dehydrate(self, content, _metadata):
+    def cached_dehydration(self, content, _metadata=None):
         self.calls += 1
         return content
 
@@ -435,67 +436,130 @@ async def test_public_hook_never_receives_locked_letter_content_or_notice(monkey
 
 
 @pytest.mark.asyncio
-async def test_hook_caps_provider_calls_and_final_render_budget(monkeypatch):
-    dehydrator = _EchoDehydrator()
-    # hook 的 max_tokens 有 500 的配置下限（setting_int 的 minimum），OBM2
-    # 边界/哈希/协议说明整体删除后单条渲染成本大幅下降，短正文已经不足以在
-    # 500 token 内让预算先于 max_dehydrate_calls 生效——改用更长的正文，
-    # 让「预算」和「调用数上限」两条边界在这个配置下都仍然真实可验证。
-    long_memory = ("memory content that is long enough to cost real tokens. " * 6).strip()
-    buckets = [
-        _bucket(f"core-{index}", long_memory, pinned=True, importance=10)
-        for index in range(30)
-    ]
-    max_tokens = 500
-    response = await _handler(
-        monkeypatch,
-        buckets,
-        dehydrator,
-        {"max_dehydrate_calls": 20, "max_tokens": max_tokens},
-    )(_Request())
-    text = response.body.decode("utf-8")
-
-    assert response.status_code == 200
-    assert dehydrator.calls < 20
-    assert count_tokens_approx(text) <= max_tokens
-    _assert_no_markers(text)
-    # EchoDehydrator 原样返回正文，每条渲染出的核心准则摘要都带着这句原文；
-    # 出现次数应与实际发起的打标调用数一致。
-    assert text.count(long_memory) == dehydrator.calls
+async def test_pins_stay_visible_and_candidate_limit_applies_only_to_surfacing(monkeypatch):
+    buckets = [_bucket(f"core-{i}", f"core text {i}.", pinned=True) for i in range(30)]
+    buckets.extend(_bucket(f"dynamic-{i}", f"dynamic text {i}.") for i in range(5))
+    response = await _handler(monkeypatch, buckets, _EchoDehydrator(),
+                              {"max_dehydrate_calls": 2})(_Request())
+    text = response.body.decode()
+    assert text.count("core text ") == 30
+    assert text.count("dynamic text ") == 2
 
 
 @pytest.mark.asyncio
-async def test_hook_rejects_third_concurrent_provider_job(monkeypatch):
-    class BlockingDehydrator:
-        def __init__(self):
-            self.calls = 0
-            self.entered = asyncio.Event()
-            self.release = asyncio.Event()
+async def test_hook_rejects_third_concurrent_request(monkeypatch):
+    handler = _handler(monkeypatch, [], _EchoDehydrator())
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = 0
 
-        async def dehydrate(self, content, _metadata):
-            self.calls += 1
-            if self.calls == 2:
-                self.entered.set()
-            await self.release.wait()
-            return content
+    async def list_all(include_archive=False):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            entered.set()
+        await release.wait()
+        return []
 
-    dehydrator = BlockingDehydrator()
-    handler = _handler(
-        monkeypatch,
-        [_bucket("core", "memory", pinned=True)],
-        dehydrator,
-    )
+    monkeypatch.setattr(hooks.sh.bucket_mgr, "list_all", list_all)
     first = asyncio.create_task(handler(_Request(source="one")))
     second = asyncio.create_task(handler(_Request(source="two")))
-    await asyncio.wait_for(dehydrator.entered.wait(), timeout=2)
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        rejected = await handler(_Request(source="three"))
+        assert rejected.status_code == 429
+        assert rejected.headers["retry-after"] == "5"
+    finally:
+        release.set()
+        assert (await first).status_code == (await second).status_code == 200
 
-    rejected = await handler(_Request(source="three"))
-    assert rejected.status_code == 429
-    assert rejected.headers["retry-after"] == "5"
 
-    dehydrator.release.set()
-    assert (await first).status_code == 200
-    assert (await second).status_code == 200
+@pytest.mark.asyncio
+async def test_backfill_and_concurrent_windows_use_current_content(monkeypatch, test_config):
+    dehydrator = Dehydrator(test_config)
+    monkeypatch.setattr(dehydrator, "api_available", True)
+    pinned = "旧置顶原文" * 300
+    updated = "刚更新的置顶记忆" * 300
+    ordinary = "普通浮现原文" * 50
+    buckets = [_bucket("pin", pinned, pinned=True), _bucket("dynamic", ordinary),
+               _bucket("short", "短原文", pinned=True),
+               _bucket("protected", "受保护的原文" * 100, protected=True)]
+    calls = []
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def api(content):
+        calls.append(content)
+        entered.set()
+        await release.wait()
+        return '{"summary":"已生成的摘要","core_facts":["事实"]}'
+    monkeypatch.setattr(dehydrator, "_api_dehydrate", api)
+    worker = hooks.BreathSummaryWorker()
+    monkeypatch.setattr(hooks, "breath_summaries", worker)
+    handler = _handler(monkeypatch, buckets, dehydrator)
+    await worker.start()
+    try:
+        # 启动自己认领已有的缺口；尚未开任何窗口。
+        await asyncio.wait_for(entered.wait(), 2)
+        assert calls == [pinned]
+        bodies = await asyncio.wait_for(asyncio.gather(handler(_Request(source="a")),
+                                                       handler(_Request(source="b"))), 2)
+        for response in bodies:
+            assert response.status_code == 200
+            assert pinned in response.body.decode()
+            assert ordinary in response.body.decode()
+        buckets[0]["content"] = updated
+        body = (await handler(_Request(source="c"))).body.decode()
+        assert updated in body and pinned not in body
+        release.set()
+
+        async def ready():
+            while dehydrator.cached_dehydration(ordinary) is None:
+                await asyncio.sleep(0.01)
+        await asyncio.wait_for(ready(), 3)
+        assert calls == [pinned, updated, ordinary]
+        assert dehydrator.cached_dehydration(updated)
+        body = (await handler(_Request(source="d"))).body.decode()
+        assert "已生成的摘要" in body and updated not in body
+        assert "短原文" in body
+    finally:
+        release.set()
+        await worker.stop()
+    # 重启后仍命中已经完成的摘要。
+    await worker.start()
+    try:
+        await asyncio.sleep(0.02)
+        assert calls == [pinned, updated, ordinary]
+    finally:
+        await worker.stop()
+
+
+@pytest.mark.asyncio
+async def test_provider_failure_retries_without_caching_fallback(monkeypatch, test_config):
+    dehydrator = Dehydrator(test_config)
+    monkeypatch.setattr(dehydrator, "api_available", True)
+    content = "长动态记忆" * 3000
+    bucket = _bucket("ordinary", content)
+    seen = []
+
+    async def api(raw):
+        seen.append(raw)
+        if len(seen) == 1:
+            raise TimeoutError()
+        return '{"summary":"补算成功"}'
+    monkeypatch.setattr(dehydrator, "_api_dehydrate", api)
+    worker = hooks.BreathSummaryWorker()
+    monkeypatch.setattr(hooks, "breath_summaries", worker)
+    handler = _handler(monkeypatch, [bucket], dehydrator)
+    retry_after = {}
+    worker._requested.add(bucket["id"])
+    assert await worker._fill_one([bucket], dehydrator, retry_after)
+    assert dehydrator.cached_dehydration(content) is None
+    assert not await worker._fill_one([bucket], dehydrator, retry_after)
+    text = (await handler(_Request())).body.decode()
+    assert content[:200] in text and "…" in text
+    assert count_tokens_approx(text.split("\n", 2)[-1]) + 2 <= 6000
+    assert await worker._fill_one([bucket], dehydrator, {})
+    assert "补算成功" in dehydrator.cached_dehydration(content)
+    assert seen == [content, content]
 
 
 @pytest.mark.asyncio

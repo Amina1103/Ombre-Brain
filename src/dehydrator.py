@@ -757,15 +757,8 @@ class Dehydrator:
     # API only (no local fallback)
     # 仅通过 API 脱水（无本地回退）
     # ---------------------------------------------------------
-    async def dehydrate(self, content: str, metadata: Optional[dict] = None) -> str:
-        """
-        Dehydrate/compress memory content.
-        Returns formatted summary string ready for LLM context injection.
-        Uses SQLite cache to avoid redundant API calls.
-        对记忆内容做脱水压缩。
-        返回格式化的摘要字符串，可直接注入 LLM 上下文。
-        使用 SQLite 缓存避免重复调用 API。
-        """
+    def cached_dehydration(self, content: str, metadata: Optional[dict] = None) -> str | None:
+        """从当前版本缓存或短原文渲染；长正文缺少有效摘要时返回 None。"""
         if not content or not content.strip():
             return "（空记忆 / empty memory）"
 
@@ -789,6 +782,20 @@ class Dehydrator:
                 if normalized != cached:
                     self._set_cached_summary(content, normalized)
                 return self._format_output(normalized, metadata)
+        return None
+
+    async def dehydrate(self, content: str, metadata: Optional[dict] = None) -> str:
+        """
+        Dehydrate/compress memory content.
+        Returns formatted summary string ready for LLM context injection.
+        Uses SQLite cache to avoid redundant API calls.
+        对记忆内容做脱水压缩。
+        返回格式化的摘要字符串，可直接注入 LLM 上下文。
+        使用 SQLite 缓存避免重复调用 API。
+        """
+        ready = self.cached_dehydration(content, metadata)
+        if ready is not None:
+            return ready
 
         # --- API dehydration (no local fallback) ---
         # --- API 脱水（无本地降级）---

@@ -1446,6 +1446,7 @@ if __name__ == "__main__":
     if transport == "streamable-http":
         import uvicorn
         from web import ollama_local as _ollama_local
+        from web.hooks import breath_summaries
 
         _http_settings = HTTPRuntimeSettings.from_config(config)
         _runtime_lifecycle = RuntimeLifecycle(
@@ -1453,6 +1454,7 @@ if __name__ == "__main__":
             decay_engine=decay_engine,
             embedding_outbox=embedding_outbox,
             you_service=you_service,
+            breath_summaries=breath_summaries,
             ensure_ollama_child=_ollama_local.ensure_child_on_boot,
             stop_ollama_child=_ollama_local.stop_child,
             load_tunnel_config=_load_tunnel_config,

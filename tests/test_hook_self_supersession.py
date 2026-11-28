@@ -46,7 +46,7 @@ class _Decay:
 
 
 class _EchoDehydrator:
-    async def dehydrate(self, content, _metadata):
+    def cached_dehydration(self, content, _metadata=None):
         return content
 
 

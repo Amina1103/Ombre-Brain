@@ -32,7 +32,7 @@
     },
     {
       "path": "src/VERSION",
-      "sha256": "7273d480c63e804dad9ee52d0e67c947a8af28df1602b4cd55789624fdd2af18",
+      "sha256": "050b1be586f238ff4c9b66a45397a4df7bd9de6a8809205f4f7dba0234d93790",
       "size": 6
     },
     {
@@ -52,8 +52,8 @@
     },
     {
       "path": "src/dehydrator.py",
-      "sha256": "63d0d4faf9d5ebd0b921c601d5dc927af6db81082d5d0affb6a79932f20498fe",
-      "size": 63215
+      "sha256": "1bb883f9e7d9d41f5c875e4472cfebcffd5ae66d10f4196ec2224d2df2536847",
+      "size": 63546
     },
     {
       "path": "src/deletion_requests.py",
@@ -557,13 +557,13 @@
     },
     {
       "path": "src/server.py",
-      "sha256": "1ff85c5fdbbfc33ce82047ff93156945874089c72f08b6321fd883f188695415",
-      "size": 80814
+      "sha256": "2930ffa43c48de913683815f2ca3239aba05ae28114fd437c16a17822f642cdc",
+      "size": 80908
     },
     {
       "path": "src/server_app.py",
-      "sha256": "47f7e086a68d5ae4e5cfb324fd21af0d638cf2ba5866b2bcd0db4cfa2d0cab8f",
-      "size": 29333
+      "sha256": "3c1ca4095d2d43194a35d397aa470b7c406bae6b772d4690cc62cbcb31d8518e",
+      "size": 29631
     },
     {
       "path": "src/tools/__init__.py",
@@ -817,8 +817,8 @@
     },
     {
       "path": "src/web/hooks.py",
-      "sha256": "3538d59cfff617281c553f08aaf77093c0485c5e8d0f0dde3eee376fa876bc70",
-      "size": 31357
+      "sha256": "a365c3a4dc6bf868cef536675cc681168e53ae174f0e2f4fb19fc1e1f55e4f80",
+      "size": 32436
     },
     {
       "path": "src/web/import_api.py",
@@ -892,5 +892,5 @@
     }
   ],
   "rollout_strategy": "single-node",
-  "version": "3.6.13"
+  "version": "3.6.14"
 }

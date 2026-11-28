@@ -548,6 +548,7 @@ class RuntimeLifecycle:
     keepalive_initial_delay: float = DEFAULT_KEEPALIVE_INITIAL_DELAY_SECONDS
     keepalive_interval: float = DEFAULT_KEEPALIVE_INTERVAL_SECONDS
     health_probe_timeout: float = DEFAULT_HEALTH_PROBE_TIMEOUT_SECONDS
+    breath_summaries: Any = None
     _keepalive_task: asyncio.Task | None = field(default=None, init=False, repr=False)
     _started: bool = field(default=False, init=False, repr=False)
 
@@ -619,6 +620,9 @@ class RuntimeLifecycle:
             "You service start",
             getattr(self.you_service, "start", None),
         )
+        await self._run_async_step(
+            "breath 后台摘要启动", getattr(self.breath_summaries, "start", None)
+        )
         if self.keepalive_url:
             self._keepalive_task = asyncio.create_task(
                 self._keepalive_loop(),
@@ -644,6 +648,9 @@ class RuntimeLifecycle:
             except Exception as exc:
                 self.logger.warning("github auto-sync stop failed: %s", exc)
 
+        await self._run_async_step(
+            "breath 后台摘要停止", getattr(self.breath_summaries, "stop", None)
+        )
         await self._run_async_step(
             "You service stop",
             getattr(self.you_service, "stop", None),

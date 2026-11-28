@@ -46,6 +46,8 @@ _HOOK_RATE_SOURCE_LIMIT = 10
 _HOOK_RATE_GLOBAL_LIMIT = 60
 _HOOK_RATE_SOURCE_CAP = 2048
 _HOOK_MIN_BLOCK_TOKENS = 120
+_BREATH_SUMMARY_SCAN_SECONDS = 60
+_BREATH_SUMMARY_RETRY_SECONDS = 300
 _hook_slots = threading.BoundedSemaphore(_HOOK_CONCURRENCY)
 _hook_rate_lock = threading.Lock()
 _hook_source_events: OrderedDict[str, deque[float]] = OrderedDict()
@@ -193,6 +195,162 @@ async def _timeout_after(seconds: float):
         handle.cancel()
 
 
+def _hook_int(name: str, default: int, minimum: int, maximum: int) -> int:
+    try:
+        value = int(_hook_setting(name, default))
+    except (TypeError, ValueError, OverflowError):
+        value = default
+    return max(minimum, min(maximum, value))
+
+
+def _breath_pool(all_buckets):
+    pinned = [
+        bucket for bucket in all_buckets
+        if _truthy(bucket["metadata"].get("pinned"))
+        and not _truthy(bucket["metadata"].get("protected"))
+        and _SURFACE_POLICY.evaluate_bucket(
+            bucket, mode="spontaneous"
+        ).allowed
+        and not is_letter_bucket(bucket)
+    ]
+    pinned.sort(
+        key=lambda bucket: (
+            int(bucket["metadata"].get("importance", 0) or 0),
+            str(bucket["metadata"].get("created", "")),
+        ),
+        reverse=True,
+    )
+    unresolved = [
+        bucket for bucket in all_buckets
+        if not bucket["metadata"].get("resolved", False)
+        and bucket["metadata"].get("type")
+        not in ("permanent", "feel", "plan", "letter", "self", "i")
+        and not _truthy(bucket["metadata"].get("pinned"))
+        and not _truthy(bucket["metadata"].get("protected"))
+        and not is_letter_bucket(bucket)
+        and _SURFACE_POLICY.evaluate_bucket(
+            bucket, mode="spontaneous"
+        ).allowed
+    ]
+    scored = sorted(
+        unresolved,
+        key=lambda bucket: sh.decay_engine.calculate_score(bucket["metadata"]),
+        reverse=True,
+    )
+    return pinned, scored[:20]
+
+
+def _breath_candidates(scored):
+    # Amina 定制(第10项): 浮现候选尊重 surfacing.sampling 开关 (与 breath 工具共用
+    # Toolbox 开关): 开启时 top-20 池按 decay_score^(1/温度) 加权随机排序替代均匀洗牌。
+    candidates = list(scored)
+    if len(candidates) > 1:
+        top1 = [candidates[0]]
+        pool = candidates[1:min(20, len(candidates))]
+        samp = ((getattr(sh, "config", {}) or {}).get("surfacing") or {}).get("sampling") or {}
+        if samp.get("enabled", False) and len(pool) > 1:
+            temp = max(0.1, float(samp.get("temperature") or 0.7))
+            try:
+                weights = [
+                    max(0.0001, sh.decay_engine.calculate_score(b["metadata"])) ** (1.0 / temp)
+                    for b in pool
+                ]
+                ordered, pc, wc = [], list(pool), list(weights)
+                while pc:
+                    i = random.choices(range(len(pc)), weights=wc, k=1)[0]
+                    ordered.append(pc.pop(i))
+                    wc.pop(i)
+                pool = ordered
+            except Exception as exc:
+                logger.warning("breath_hook weighted sampling fallback: %s", exc)
+                random.shuffle(pool)
+        else:
+            random.shuffle(pool)
+        candidates = [*top1, *pool]
+    return candidates[:_hook_int("max_dehydrate_calls", 20, 0, 32)]
+
+
+class BreathSummaryWorker:
+    """启动时补当前开窗集合；运行中定期发现新置顶，收到缺摘要的请求时提前唤醒。"""
+
+    def __init__(self):
+        self._task = None
+        self._wake = None
+        self._requested = set()
+
+    async def start(self):
+        if self._task is None:
+            self._wake = asyncio.Event()
+            self._task = asyncio.create_task(self._run(), name="breath-summary-backfill")
+
+    async def stop(self):
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+            finally:
+                self._task = self._wake = None
+                self._requested.clear()
+
+    def request(self, bucket_id):
+        if self._wake is not None and bucket_id not in self._requested:
+            self._requested.add(bucket_id)
+            self._wake.set()
+
+    async def _run(self):
+        bootstrap = True
+        retry_after = {}
+        while True:
+            self._wake.clear()
+            try:
+                dehydrator = sh.dehydrator
+                if dehydrator.api_available:
+                    pinned, pool = _breath_pool(await sh.bucket_mgr.list_all(include_archive=False))
+                    if bootstrap:
+                        self._requested.update(b["id"] for b in _breath_candidates(pool))
+                        bootstrap = False
+                    if not _hook_int("max_dehydrate_calls", 20, 0, 32):
+                        pool = []
+                    eligible = pinned + pool
+                    self._requested.intersection_update(b["id"] for b in eligible)
+                    self._requested.update(b["id"] for b in pinned)
+                    now = time.monotonic()
+                    retry_after = {raw: t for raw, t in retry_after.items() if t > now}
+                    if await self._fill_one(eligible, dehydrator, retry_after):
+                        # 重新读取可见性和正文后再发下一条。多个窗口共享一个执行者。
+                        continue
+            except Exception:
+                logger.exception("breath 后台补摘要失败")
+            try:
+                await asyncio.wait_for(self._wake.wait(), timeout=_BREATH_SUMMARY_SCAN_SECONDS)
+            except asyncio.TimeoutError:
+                pass
+
+    async def _fill_one(self, eligible, dehydrator, retry_after):
+        for bucket in eligible:
+            bucket_id = bucket["id"]
+            if bucket_id not in self._requested:
+                continue
+            raw = strip_wikilinks(str(bucket.get("content") or ""))
+            if dehydrator.cached_dehydration(raw) is not None:
+                self._requested.discard(bucket_id)
+                continue
+            if raw in retry_after:
+                continue
+            try:
+                # 沿用供应商自己的超时；前台无需等它。失败兜底不会进入摘要缓存。
+                await dehydrator.dehydrate(raw)
+            finally:
+                retry_after[raw] = time.monotonic() + _BREATH_SUMMARY_RETRY_SECONDS
+            return True
+        return False
+
+
+breath_summaries = BreathSummaryWorker()
+
+
 def register(mcp) -> None:
 
     @mcp.custom_route("/breath-hook", methods=["GET"])
@@ -231,21 +389,8 @@ def register(mcp) -> None:
         if not _hook_slots.acquire(blocking=False):
             return PlainTextResponse("", status_code=429, headers={"Retry-After": "5"})
 
-        def setting_int(name: str, default: int, minimum: int, maximum: int) -> int:
-            try:
-                value = int(_hook_setting(name, default))
-            except (TypeError, ValueError, OverflowError):
-                value = default
-            return max(minimum, min(maximum, value))
-
-        # Amina 定制(第1c项补): 总限时默认 45→90 — pinned~20+浮现~20 的体量, 上游串行 45s
-        # 必 504 (2026-07-25 部署实测)。配合下方有限并发, 90s 足够冷缓存整轮跑完。
-        timeout_seconds = setting_int("timeout_seconds", 90, 5, 180)
-        per_call_timeout = setting_int("dehydrate_timeout_seconds", 12, 2, 30)
-        # Amina 定制(第1c项): 默认 8→20 — 浮现候选硬上限就是 20, 次数上限别把它掐得比候选池还小
-        # (pinned 另有豁免, 见下)。config hooks.max_dehydrate_calls 仍可覆盖。
-        max_dehydrate_calls = setting_int("max_dehydrate_calls", 20, 0, 32)
-        token_budget = setting_int("max_tokens", 10_000, 500, 50_000)
+        timeout_seconds = _hook_int("timeout_seconds", 90, 5, 180)
+        token_budget = _hook_int("max_tokens", 10_000, 500, 50_000)
         no_store_headers = {
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
@@ -254,39 +399,7 @@ def register(mcp) -> None:
         try:
             async with _timeout_after(timeout_seconds):
                 all_buckets = await sh.bucket_mgr.list_all(include_archive=False)
-                pinned = [
-                    bucket for bucket in all_buckets
-                    if _truthy(bucket["metadata"].get("pinned"))
-                    and not _truthy(bucket["metadata"].get("protected"))
-                    and _SURFACE_POLICY.evaluate_bucket(
-                        bucket, mode="spontaneous"
-                    ).allowed
-                    and not is_letter_bucket(bucket)
-                ]
-                pinned.sort(
-                    key=lambda bucket: (
-                        int(bucket["metadata"].get("importance", 0) or 0),
-                        str(bucket["metadata"].get("created", "")),
-                    ),
-                    reverse=True,
-                )
-                unresolved = [
-                    bucket for bucket in all_buckets
-                    if not bucket["metadata"].get("resolved", False)
-                    and bucket["metadata"].get("type")
-                    not in ("permanent", "feel", "plan", "letter", "self", "i")
-                    and not _truthy(bucket["metadata"].get("pinned"))
-                    and not _truthy(bucket["metadata"].get("protected"))
-                    and not is_letter_bucket(bucket)
-                    and _SURFACE_POLICY.evaluate_bucket(
-                        bucket, mode="spontaneous"
-                    ).allowed
-                ]
-                scored = sorted(
-                    unresolved,
-                    key=lambda bucket: sh.decay_engine.calculate_score(bucket["metadata"]),
-                    reverse=True,
-                )
+                pinned, scored = _breath_pool(all_buckets)
 
                 # Amina 定制(第14项, 上游 2.17.1 起已自行去框): 顶部保留一句声明, 与 Cyrus-Home 注入格式一致。
                 header = (
@@ -305,91 +418,45 @@ def register(mcp) -> None:
                     remaining -= cost
                     return True
 
-                # Amina 定制(第1c项补): 有限并发脱水 — 上游刻意串行, 但她 pinned~20+浮现~20 的
-                # 体量串行必超时 (2026-07-25 部署实测 504)。信号量限 10 路并发折中: 不回到 fork
-                # 无上限 gather 的莽干, 又能在总限时内跑完。单桶超时+失败降级原文截断沿用上游。
-                deh_sem = asyncio.Semaphore(10)
-
-                async def dehydrated_block(bucket: dict, *, prefix: str):
+                def memory_block(bucket, prefix, budget=None):
                     raw = strip_wikilinks(str(bucket.get("content") or ""))
-                    if not raw:
+                    if not raw.strip():
                         return None
-                    async with deh_sem:
-                        try:
-                            summary = await asyncio.wait_for(
-                                sh.dehydrator.dehydrate(
-                                    raw,
-                                    {
-                                        key: value
-                                        for key, value in (bucket.get("metadata") or {}).items()
-                                        if key != "tags"
-                                    },
-                                ),
-                                timeout=per_call_timeout,
-                            )
-                        except Exception as exc:
-                            logger.warning("breath_hook dehydration failed: %s", exc)
-                            summary = raw[:1200]
-                    summary = str(summary or "").strip()
-                    if not summary:
-                        summary = raw[:1200]
-                    return prefix + summary
+                    metadata = {k: v for k, v in bucket["metadata"].items() if k != "tags"}
+                    try:
+                        summary = sh.dehydrator.cached_dehydration(raw, metadata)
+                    except Exception:
+                        logger.exception("breath 摘要缓存读取失败，将使用原文")
+                        summary = None
+                    if summary is not None:
+                        return prefix + summary
+                    breath_summaries.request(bucket["id"])
+                    if budget is not None and count_tokens_approx(prefix + raw) + 2 > budget:
+                        # 首条尚未压缩的长记忆也能在既有浮现预算内带入原文。
+                        low, high = 0, len(raw)
+                        while low < high:
+                            mid = (low + high + 1) // 2
+                            if count_tokens_approx(prefix + raw[:mid] + "…") + 2 <= budget:
+                                low = mid
+                            else:
+                                high = mid - 1
+                        raw = raw[:low] + "…"
+                    return prefix + raw
 
-                # Amina 定制(第1c项): 核心准则无条件全进 — 不占任何 token 预算、不受脱水次数上限,
-                # pinned 钉多少条都不挤压浮现 (fork 沿袭, 见 project_ombre_breath_hook_pinned)。
-                pinned_blocks = await asyncio.gather(*(
-                    dehydrated_block(b, prefix="📌 [核心准则] ")
-                    for b in pinned
-                ))
-                parts.extend(block for block in pinned_blocks if block)
+                for bucket in pinned:
+                    block = memory_block(bucket, "📌 [核心准则] ")
+                    if block:
+                        parts.append(block)
 
-                # Amina 定制(第10项): 浮现候选尊重 surfacing.sampling 开关 (与 breath 工具共用
-                # Toolbox 开关): 开启时 top-20 池按 decay_score^(1/温度) 加权随机排序替代均匀洗牌。
-                candidates = list(scored)
-                if len(candidates) > 1:
-                    top1 = [candidates[0]]
-                    pool = candidates[1:min(20, len(candidates))]
-                    samp = ((getattr(sh, "config", {}) or {}).get("surfacing") or {}).get("sampling") or {}
-                    if samp.get("enabled", False) and len(pool) > 1:
-                        temp = max(0.1, float(samp.get("temperature") or 0.7))
-                        try:
-                            weights = [
-                                max(0.0001, sh.decay_engine.calculate_score(b["metadata"])) ** (1.0 / temp)
-                                for b in pool
-                            ]
-                            ordered, pc, wc = [], list(pool), list(weights)
-                            while pc:
-                                i = random.choices(range(len(pc)), weights=wc, k=1)[0]
-                                ordered.append(pc.pop(i))
-                                wc.pop(i)
-                            pool = ordered
-                        except Exception as exc:
-                            logger.warning("breath_hook weighted sampling fallback: %s", exc)
-                            random.shuffle(pool)
-                    else:
-                        random.shuffle(pool)
-                    candidates = [*top1, *pool]
-                candidates = candidates[:20]
-
-                # Amina 定制(第1c项): 浮现独立预算 6000, 与 pinned 完全解耦; 每条带 [创建日] 前缀。
-                # 次数上限只约束浮现: 预先裁剪候选数, 然后并发脱水、按分数序套预算。
-                candidates = candidates[:max_dehydrate_calls]
-                cand_blocks = await asyncio.gather(*(
-                    dehydrated_block(
-                        b,
-                        prefix=(
-                            f"[{str(b['metadata'].get('created', ''))[:10]}] "
-                            if b["metadata"].get("created") else ""
-                        ),
-                    )
-                    for b in candidates
-                ))
+                candidates = _breath_candidates(scored)
                 surf_remaining = 6000
-                for block in cand_blocks:
-                    if block is None:
-                        continue
+                for bucket in candidates:
                     if surf_remaining < _HOOK_MIN_BLOCK_TOKENS:
                         break
+                    created = str(bucket["metadata"].get("created") or "")[:10]
+                    block = memory_block(bucket, f"[{created}] " if created else "", surf_remaining)
+                    if block is None:
+                        continue
                     cost = count_tokens_approx(block) + 2
                     if cost > surf_remaining:
                         break
