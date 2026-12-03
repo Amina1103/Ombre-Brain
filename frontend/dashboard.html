@@ -390,6 +390,21 @@
     overflow-y: auto;
     box-shadow: inset 3px 3px 6px var(--shadow-dark-subtle), inset -3px -3px 6px var(--shadow-light);
   }
+  .memory-photos { margin: 18px 0; }
+  .memory-photos h3 { font-size: 14px; margin: 0 0 10px; color: var(--accent); }
+  .memory-photo-grid { display: flex; flex-wrap: wrap; gap: 10px; }
+  .memory-photo-grid button {
+    width: min(132px, 45%); height: auto; aspect-ratio: 1; padding: 0; overflow: hidden;
+    border: 1px solid var(--border); border-radius: 10px; background: var(--surface-solid); cursor: zoom-in;
+  }
+  .memory-photo-grid button:only-child { width: min(230px, 100%); }
+  .memory-photo-grid img { display: block; width: 100%; height: 100%; object-fit: contain; }
+  #photo-viewer { width: min(92vw, 1216px); margin: auto; border: 0; border-radius: 12px; padding: 8px; background: var(--surface-solid); color: var(--text); }
+  #photo-viewer::backdrop { background: rgba(0,0,0,.78); }
+  #photo-viewer header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 4px 6px; }
+  #photo-viewer span { overflow-wrap: anywhere; }
+  #photo-viewer button { flex: none; min-height: 36px; padding: 0 14px; }
+  #photo-viewer img { display: block; width: 100%; max-height: 78vh; margin: auto; object-fit: contain; }
   .meaning-block {
     margin: 8px 0 16px;
     padding: 10px 14px;
@@ -2350,6 +2365,11 @@
   </div>
   <div id="detail-content"></div>
 </div>
+
+<dialog id="photo-viewer" aria-labelledby="photo-caption">
+  <header><span id="photo-caption"></span><button type="button" class="icon-btn" aria-label="关闭大图" autofocus>关闭</button></header>
+  <img alt="">
+</dialog>
 
 <!-- FAQ Tab View -->
 <div class="content" id="faq-view" style="display:none">
@@ -5719,6 +5739,32 @@ async function searchBuckets(query, preservePage) {
   renderBuckets(merged, preservePage);
 }
 
+const photoViewer = document.getElementById('photo-viewer');
+photoViewer.addEventListener('click', function(e) {
+  if (e.target === photoViewer || e.target.closest('button')) photoViewer.close();
+});
+photoViewer.addEventListener('close', function() {
+  photoViewer.querySelector('img').removeAttribute('src');
+});
+
+function renderPhotos(id, photos) {
+  if (!photos || !photos.length) return '';
+  return '<section class="memory-photos"><h3>记忆附图 · ' + photos.length + '</h3><div class="memory-photo-grid">' +
+    photos.map(function(title, i) {
+      var label = title || ('记忆附图 ' + (i + 1));
+      return '<button type="button" aria-label="' + escAttr('放大查看 ' + label) + '" onclick="openMemoryPhoto(this)">' +
+        '<img loading="lazy" alt="' + escAttr(label) + '" src="/api/bucket/' + encodeURIComponent(id) + '/photos/' + i +
+        '" onerror="this.parentNode.disabled=true;this.alt=\'图片暂时无法加载\'"></button>';
+    }).join('') + '</div></section>';
+}
+
+function openMemoryPhoto(button) {
+  var thumb = button.querySelector('img');
+  document.getElementById('photo-caption').textContent = thumb.alt;
+  photoViewer.querySelector('img').src = thumb.src;
+  photoViewer.showModal();
+}
+
 let detailLoadGeneration = 0;
 async function showDetail(id) {
   const generation = ++detailLoadGeneration;
@@ -5826,6 +5872,7 @@ async function showDetail(id) {
         '<button data-bucket-id="' + escAttr(id) + '" onclick="bucketArchive(this.dataset.bucketId)" class="icon-btn"><i data-lucide="archive"></i> 归档</button>' +
       '</div>' +
       '<div class="detail-content">' + esc(displayContent) + '</div>' +
+      renderPhotos(id, b.photos) +
       renderEditForm(id, Object.assign({}, meta, {_content_for_edit: b.content}));
     return true;
   } catch (e) {
@@ -7024,6 +7071,7 @@ function startPlaceholderRotation() {
 }
 
 document.addEventListener('keydown', function(e) {
+  if (photoViewer.open) return;
   if (e.key === 'Escape') closeDetail();
   if (e.key === '/' && !e.ctrlKey && !e.metaKey) {
     // Only hijack '/' when focus is NOT already in a text input / textarea / select

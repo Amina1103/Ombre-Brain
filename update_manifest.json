@@ -7,8 +7,8 @@
     },
     {
       "path": "frontend/dashboard.html",
-      "sha256": "372237698aaed9901f47c1e9d39d62dd7a6326a72feebfdc26d382c4f520a8c1",
-      "size": 574294
+      "sha256": "c71d32fe914b9d57aaf2a4097386942024b772b7053a9e73ec967d1ea0029e73",
+      "size": 577016
     },
     {
       "path": "frontend/favicon.svg",
@@ -32,7 +32,7 @@
     },
     {
       "path": "src/VERSION",
-      "sha256": "67d62752f371c91ee8f1f00359136e7bec7ba2f05445c646c60ab9188c6e6903",
+      "sha256": "0fcccbbe69708e84990c126c1a1baa5d559100056d684386fafc44989e863a8a",
       "size": 6
     },
     {
@@ -792,8 +792,8 @@
     },
     {
       "path": "src/web/buckets.py",
-      "sha256": "719672ec9fe0bbb9a4085ae0f726c94e507154cfb17aeee9729850d663332ace",
-      "size": 50658
+      "sha256": "b303e396456d6e1166d62ae9c4a84222491f60ad046502a99f1d22c73392a2ad",
+      "size": 52466
     },
     {
       "path": "src/web/config_api.py",
@@ -892,5 +892,5 @@
     }
   ],
   "rollout_strategy": "single-node",
-  "version": "3.6.15"
+  "version": "3.6.16"
 }

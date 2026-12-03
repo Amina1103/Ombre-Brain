@@ -15,9 +15,10 @@ import math
 import threading
 import unicodedata
 from contextlib import AsyncExitStack
+from pathlib import Path
 
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import FileResponse, Response
 
 from ombrebrain.domain.memory_messages import resolved_hint
 from tools.i import disputing_candidates, superseded_by
@@ -99,6 +100,16 @@ async def rename_human_in_buckets(old: str, new: str) -> dict:
         result["replacements"],
     )
     return result
+
+
+_IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+                ".webp": "image/webp", ".gif": "image/gif"}
+
+
+def _photos(meta):
+    return [item for item in meta.get("media") or []
+            if isinstance(item, dict) and item.get("stored") is True
+            and Path(str(item.get("path", ""))).suffix.lower() in _IMAGE_TYPES]
 
 
 def register(mcp) -> None:
@@ -268,6 +279,7 @@ def register(mcp) -> None:
             # can never write a stripped [[wikilink]] body back to disk.
             "content": raw_content,
             "display_content": strip_wikilinks(raw_content),
+            "photos": [item.get("title", "") for item in _photos(meta)],
             "score": sh.decay_engine.calculate_score(meta),
             "triggered_feels": triggered_feels,  # iter 1.9 D
             "letter_locked": False,
@@ -277,6 +289,34 @@ def register(mcp) -> None:
             ),
         })
 
+
+    @mcp.custom_route("/api/bucket/{bucket_id}/photos/{index:int}", methods=["GET"])
+    async def api_bucket_photo(request: Request) -> Response:
+        err = sh._require_auth(request)
+        if err:
+            return err
+        bucket = await sh.bucket_mgr.get(request.path_params["bucket_id"])
+        if not bucket or letter_lock_state(bucket, "human")["locked"]:
+            return Response(status_code=404)
+        photos = _photos(bucket.get("metadata", {}))
+        index = request.path_params["index"]
+        if not 0 <= index < len(photos):
+            return Response(status_code=404)
+        store = sh.bucket_mgr.media_store
+        try:
+            path = (store.vault_dir / photos[index]["path"]).resolve(strict=True)
+            if path.parent != store.media_dir / bucket["id"] or not path.is_file():
+                return Response(status_code=404)
+        except (OSError, ValueError, RuntimeError):
+            return Response(status_code=404)
+        mime = _IMAGE_TYPES.get(path.suffix.lower())
+        if not mime:
+            return Response(status_code=404)
+        return FileResponse(path, media_type=mime, headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+        })
 
     # ---- Bucket-level mutation endpoints (iter 1.4) ----
     # 桶维度变更端点：钉选/解钉、resolve toggle、归档、删除到档案
