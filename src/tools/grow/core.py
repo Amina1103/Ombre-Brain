@@ -31,12 +31,6 @@ from errors import ToolInputError
 import asyncio
 import uuid
 
-# Amina 定制(第15项): grow_items 后台入库任务的强引用，防止 asyncio 垃圾回收半途掐掉
-_BG_TASKS: set = set()
-
-# 同步等待上限: Cloudflare 代理 100s 无首字节即掐线, 留 10s 安全边界
-_ITEMS_SYNC_DEADLINE_SECONDS = 90
-
 from utils import normalize_memory_title
 
 try:
@@ -53,6 +47,12 @@ from .._common import (
     check_plan_resolution,
 )
 
+
+# Amina 定制(第15项): grow_items 后台入库任务的强引用，防止 asyncio 垃圾回收半途掐掉
+_BG_TASKS: set = set()
+
+# 同步等待上限: Cloudflare 代理 100s 无首字节即掐线, 留 10s 安全边界
+_ITEMS_SYNC_DEADLINE_SECONDS = 90
 
 async def grow_core(content: str, test_data: bool = False) -> str:
     try:
