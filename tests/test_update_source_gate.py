@@ -145,13 +145,16 @@ def test_legacy_archive_compatibility_requires_284_release_lock():
     Windows 都没有。缺了它 `utils.get_tzinfo()` 会静默兜底成固定 +08:00——
     配 America/New_York 的用户拿到东八区的解锁时间，且没有任何提示。
     详见 3.6.1 的 CHANGELOG。
+
+    自用 3.6.17 采用上游 ee131e5 的整套锁，包含 OpenAI 3 和 MCP 1.30。
+    旧热更新器可能无法自动回退依赖。本次重建镜像发布，保留旧镜像作为回退点。
     """
     repo_root = Path(meta.__file__).resolve().parents[2]
     lock_bytes = (repo_root / "requirements.lock.txt").read_bytes()
     normalized = lock_bytes.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
 
     assert hashlib.sha256(normalized).hexdigest() == (
-        "ae0255bd41e5ceb45694244017a9b0b2dc1e4c445ab027cec1f7183ad969700a"
+        "2512afd3bf86af1404ab0d2058513469852b8c19947d55c9fcbc255cbc851f5d"
     ), (
         "requirements.lock.txt 已变化：确认这次变化是否会影响还没升级过的旧版"
         "热更新器（尤其 v2.8.4 之前、缺少 lock 感知回退逻辑的实例），评估后再把"
@@ -303,7 +306,7 @@ def test_runtime_lock_probe_accepts_repository_release_lock_syntax(monkeypatch):
     lock = (repo_root / "requirements.lock.txt").read_bytes()
 
     assert meta._runtime_satisfies_locked_versions(lock) is True
-    assert b"mcp==1.29.0" in captured["content"]
+    assert b"mcp==1.30.0" in captured["content"]
 
 
 def test_runtime_lock_probe_nonzero_result_fails_closed_and_cleans_temp(
