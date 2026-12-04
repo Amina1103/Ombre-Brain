@@ -371,11 +371,14 @@ async def test_long_breath_dehydrates_once_then_uses_model_scoped_cache(
     sonnet._cache_conn.close()
 
 
-def test_write_tool_descriptions_require_explicit_memory_intent():
+def test_write_tool_descriptions_define_memory_boundaries():
     source = (ROOT / "src" / "server.py").read_text(encoding="utf-8")
 
     assert "不要因普通聊天、猜测或工具名称联想而自行调用" in source
-    assert "不要根据普通聊天自行推断写入意图" in source
+    assert "当你觉得可以把半天或一天收个尾的时候使用" in source
+    assert "后一次接着前一次写，不重复" in source
+    assert "如果当天还有值得记住、尚未整理的内容，就在睡前存一次" in source
+    assert "不要根据普通聊天自行推断写入意图" not in source
     assert "不要猜测 bucket_id 或自行改写记忆" in source
     assert "hard_delete=True 仅用于清理创建时明确标记 test_data=True 的测试桶" in source
     assert "普通记忆和 plan 一律拒绝且不会顺带归档" in source
