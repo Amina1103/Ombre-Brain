@@ -76,3 +76,13 @@ def test_missing_or_unrelated_files_are_not_served(gallery, tmp_path):
     for path in ["other.jpg", "_media/one/missing.jpg", "_media/one/a.svg"]:
         meta["media"] = [{"path": path, "stored": True}]
         assert client.get("/api/bucket/one/photos/0").status_code == 404
+
+
+def test_legacy_attachments_do_not_shift_photo_numbers(gallery):
+    client, meta, _ = gallery
+    client.headers["x-test"] = "yes"
+    meta["media"].insert(0, {"path": "legacy.jpg", "title": "Legacy reference"})
+    meta["media"].insert(1, {"path": "note.txt", "stored": True})
+    assert client.get("/api/bucket/one").json()["photos"] == ["", "第二张"]
+    assert client.get("/api/bucket/one/photos/0").content == b"first"
+    assert client.get("/api/bucket/one/photos/1").content == b"second"
