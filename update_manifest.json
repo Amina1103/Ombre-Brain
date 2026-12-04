@@ -32,7 +32,7 @@
     },
     {
       "path": "src/VERSION",
-      "sha256": "0fcccbbe69708e84990c126c1a1baa5d559100056d684386fafc44989e863a8a",
+      "sha256": "d15f20b27adec1bb6df9c1af2c93995849ee4cf1331920158cdfa06141d3f7af",
       "size": 6
     },
     {
@@ -892,5 +892,5 @@
     }
   ],
   "rollout_strategy": "single-node",
-  "version": "3.6.16"
+  "version": "3.6.17"
 }
