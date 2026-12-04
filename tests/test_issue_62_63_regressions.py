@@ -36,8 +36,8 @@ async def test_digest_injects_shared_perspective_rule(tmp_path, monkeypatch):
         engine.close()
 
     assert captured["system_prompt"] == DIGEST_PROMPT + _perspective_rule("小明")
-    assert "AI 自身永远用「我」" in str(captured["system_prompt"])
-    assert "严禁把「小明」的动作/情绪归给「我」" in str(
+    assert "AI 自身一律称呼「Cyrus」" in str(captured["system_prompt"])
+    assert "严禁把「小明」的动作/情绪归给「Cyrus」" in str(
         captured["system_prompt"]
     )
 
